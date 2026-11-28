@@ -89,7 +89,7 @@ def normalize(raw: dict) -> dict:
         "odo": _num(raw, "odometer_km"),
         "heading": _num(raw, "heading_deg"),
         "model": raw.get("make_model"),
-        "fuel_type": raw.get("fuel_type"), "cab_state": raw.get("cab_state"), "platform": raw.get("platform"),
+        "fuel_type": raw.get("fuel_type"), "body_type": raw.get("body_type"), "cab_state": raw.get("cab_state"), "platform": raw.get("platform"),
         "trip_id": raw.get("trip_id"), "loaded": bool(raw["loaded"]) if raw.get("loaded") is not None else None,
     }
 
@@ -375,6 +375,6 @@ class FleetEngine:
             "road": vs.road["name"] if vs.road and vs.road["name"] else None,
             "speedLimit": vs.limit or self.cfg.speed_limit_kmh,
             "forecast": fc, "maintenance": vs.maint.report(), "model": vs.model, "odometerKm": ev.get("odo"),
-            "fuelType": ev.get("fuel_type"), "cabState": ev.get("cab_state"), "platform": ev.get("platform"), "loaded": ev.get("loaded"),
+            "fuelType": ev.get("fuel_type"), "bodyType": ev.get("body_type"), "cabState": ev.get("cab_state"), "platform": ev.get("platform"), "loaded": ev.get("loaded"),
             "tripId": ev.get("trip_id"), "onlineHours": round(vs.online_s / 3600.0, 2),
         }

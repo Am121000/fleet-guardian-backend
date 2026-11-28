@@ -23,7 +23,7 @@ from .config import Settings
 from . import report as report_mod
 from .drivers import DriverDirectory, leaderboard, rank_cards, scorecard
 from .engine import FleetEngine, ValidationError, normalize, risk_level
-from .business import BusinessConfig, TripLedger, analyse, fees_for, insights, parse_trip
+from .business import BusinessConfig, TripLedger, analyse, buy_insights, fees_for, insights, parse_trip, planning
 from .events import EventManager
 from .forecast import load_stations
 from .geofence import Zone, load_zones, parse_zone
@@ -96,7 +96,7 @@ class App:
     # -- ingestion ---------------------------------------------------------------------------
     # -- cab business ------------------------------------------------------------------------------
     def _models(self) -> dict:
-        return {d: {"model": vs.model} for d, vs in self.engine.vehicles.items()}
+        return {d: {"model": vs.model, "body": (vs.last or {}).get("body_type"), "fuel": (vs.last or {}).get("fuel_type")} for d, vs in self.engine.vehicles.items()}
 
     def today_cards(self) -> dict:
         now = time.time()
@@ -118,11 +118,13 @@ class App:
             live = {d: {"maintenance": vs.maint.report(), "explanation": vs.explanation, "cabState": (vs.last or {}).get("cab_state"),
                         "onlineHours": vs.online_s / 3600.0} for d, vs in self.engine.vehicles.items() if vs.last}
             ins = insights(a, self.biz, live, self.events.analysis(self.engine.vehicles, now), now)
+            plan = planning(a["vehicles"], self.biz, {d: (lv["maintenance"] or {}).get("status", "ok") != "ok" for d, lv in live.items()})
+            plan["insights"] = buy_insights(plan, self.biz)
             self.today_cards()
             self._bcache["biz_key"] = key
             self._bcache["biz"] = {"window": {"days": days, "since": since, "until": now}, "fleet": a["fleet"], "platforms": a["platforms"],
                                    "vehicles": a["vehicles"], "hourly": a["hourly"], "zones": a["zones"], "today": self._bcache["today_fleet"],
-                                   "insights": ins, "assumptions": self.biz.assumptions(), "activeTrips": len(self.ledger.active),
+                                   "insights": ins, "planning": plan, "assumptions": self.biz.assumptions(), "activeTrips": len(self.ledger.active),
                                    "dataNote": os.getenv("DATA_NOTE", "Trips, fares and ratings are simulated. Fees and costs are assumptions.")}
         return self._bcache["biz"]
 
@@ -481,6 +483,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def business_insights(days: int = 7):
         b = core.business(max(1, min(days, 30)))
         return {"insights": b["insights"], "window": b["window"], "dataNote": b["dataNote"]}
+
+    @app.get("/api/fleet/planning")
+    def fleet_planning(days: int = 7):
+        b = core.business(max(1, min(days, 30)))
+        return {**b["planning"], "window": b["window"], "assumptions": b["assumptions"], "dataNote": b["dataNote"]}
 
     @app.get("/api/trips")
     def trips_list(limit: int = 60, device: Optional[str] = None, platform: Optional[str] = None):

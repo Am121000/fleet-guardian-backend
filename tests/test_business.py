@@ -86,7 +86,8 @@ def test_vehicle_and_fleet_kpis():
     assert v["trips"] == 4 and v["gross"] == 1200 and v["fees"] == pytest.approx(240) and v["tips"] == 40
     assert v["net"] == pytest.approx(1000)
     assert v["fuel"] == pytest.approx(4 * 0.5 * 86)                    # CNG at 86/kg
-    assert v["profit"] == pytest.approx(1000 - 172 - 600 - 550)       # one working day
+    assert v["maint"] == pytest.approx(48 * 1.3)                    # 12 km per trip at 1.3 per km for CNG
+    assert v["profit"] == pytest.approx(1000 - 172 - 48 * 1.3 - 600 - 250)       # one working day
     assert v["emptyShare"] == pytest.approx(8 / 48) and v["avgRating"] == pytest.approx(4.75)
     assert v["kmPerUnit"] == pytest.approx(24.0)
     assert v["utilisation"] == pytest.approx(4 * (30 + 6) / 60 / 10)
@@ -198,3 +199,65 @@ def test_report_includes_earnings_and_recommendations(tmp_path):
         assert h.status_code == 200 and "Earnings and platforms" in h.text and "Recommendations" in h.text
         j = c.get("/api/report").json()
         assert j["business"]["fleet"]["trips"] > 0 and j["business"]["insights"]
+
+
+# ---- fleet planning: what to buy next ---------------------------------------------------------------------------
+from app.business import buy_insights, planning
+
+
+def planning_rows():
+    spec = {"VH-1": ("Maruti Dzire", "cng", 300, 13 / 24.0), "VH-2": ("Maruti Dzire", "cng", 300, 13 / 24.0),
+            "VH-3": ("Toyota Etios", "petrol", 300, 13 / 14.0), "VH-4": ("Toyota Etios", "petrol", 300, 13 / 14.0),
+            "VH-5": ("Maruti WagonR", "cng", 262, 13 / 26.0), "VH-6": ("Maruti WagonR", "cng", 262, 13 / 26.0)}
+    rows, n = [], 0
+    for d in range(1, 7):
+        for dev, (model, fuel, fare, energy) in spec.items():
+            for k in range(10):
+                n += 1
+                rows.append(raw("P%d" % n, dev, "uber", start=midnight(d) + (7 + k) * 3600, fare=fare, dist=10, empty=3, dur=30, energy=energy, fuel=fuel))
+    return rows, {dev: {"model": m[0], "fuel": m[1]} for dev, m in spec.items()}
+
+
+def test_planning_groups_payback_and_buy_insights():
+    rows, models = planning_rows()
+    L = ledger(rows)
+    now = time.time()
+    a = analyse(L.between(now - 7 * 86400), CFG, now, now - 7 * 86400, models)
+    plan = planning(a["vehicles"], CFG)
+    fuel = {g["key"]: g for g in plan["byFuel"]}
+    assert fuel["cng"]["profitPerCabDay"] > fuel["petrol"]["profitPerCabDay"]
+    assert fuel["cng"]["fuelPerKm"] < fuel["petrol"]["fuelPerKm"] and fuel["cng"]["cabs"] == 4
+    body = {g["key"]: g for g in plan["byBody"]}
+    assert set(body) == {"sedan", "hatchback"}
+    m = {g["key"]: g for g in plan["byModel"]}
+    dz = m["Maruti Dzire"]
+    assert dz["body"] == "sedan" and dz["fuel"] == "cng" and dz["price"] == 900000 and dz["cabs"] == 2
+    assert dz["paybackMonths"] == pytest.approx(900000 / (dz["profitPerCabDay"] * 26), rel=1e-6)
+    ins = buy_insights(plan, CFG)
+    kinds = {i["kind"] for i in ins}
+    assert "buy_fuel" in kinds and "buy_model" in kinds
+    top = next(i for i in ins if i["kind"] == "buy_model")
+    assert top["evidence"]["paybackMonths"] == min(g["paybackMonths"] for g in plan["byModel"] if g["paybackMonths"])
+    assert "early signal" in top["body"]                           # only 2 cabs per model
+
+
+def test_no_buy_insights_with_too_little_data():
+    rows, models = planning_rows()
+    L = ledger(rows[:30])
+    now = time.time()
+    a = analyse(L.between(now - 7 * 86400), CFG, now, now - 7 * 86400, models)
+    assert buy_insights(planning(a["vehicles"], CFG), CFG) == []
+
+
+def test_planning_endpoint(tmp_path):
+    rows, models = planning_rows()
+    now = time.time()
+    tel = [{"event_type": "fleet_telemetry", "asset_id": dev, "make_model": m["model"], "fuel_type": m["fuel"], "body_type": "sedan", "timestamp": now,
+            "speed_kmh": 20, "engine_temp_c": 90, "fuel_level_pct": 50, "ignition_on": True, "gps": {"latitude": 12.93, "longitude": 77.62}} for dev, m in models.items()]
+    with client(tmp_path) as c:
+        c.post("/api/ingest", json=tel + rows)
+        p = c.get("/api/fleet/planning").json()
+        assert {g["key"] for g in p["byFuel"]} == {"cng", "petrol"} and p["byModel"] and p["insights"]
+        assert p["assumptions"]["catalog"]["Maruti Dzire"]["body"] == "sedan"
+        b = c.get("/api/business/summary").json()
+        assert b["planning"]["byBody"] and "maint" in b["fleet"]

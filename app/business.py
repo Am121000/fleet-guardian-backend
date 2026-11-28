@@ -25,11 +25,26 @@ DEFAULT_PLATFORMS = {
 DEFAULT_COSTS = {
     "fuel_price": {"petrol": 103.0, "diesel": 91.0, "cng": 86.0, "ev": 12.0},   # INR per litre / litre / kg / kWh
     "driver_per_day": 600.0,      # salary for a driver on a day the cab works (about 18,000 a month)
-    "fixed_per_day": 550.0,       # EMI, insurance, permits and similar, per working day
+    "fixed_per_day": 250.0,       # insurance, permits, parking and overheads per working day. Loan EMI is NOT included (see payback)
+    "maint_per_km": {"petrol": 1.2, "cng": 1.3, "diesel": 1.6, "ev": 0.8},   # servicing, tyres and repairs, INR per km
+    "working_days_per_month": 26,
     "shift_hours": 10.0,          # used to turn busy hours into utilisation
     "tz_offset_min": 330,         # local time for "today", hours of day and peaks (India)
     "deadhead_kmh": 20.0,         # speed assumed while driving empty to a pickup
 }
+# Assumed ex-showroom prices (INR) and upkeep, for the buying comparison. Rough placeholders: edit them to match real quotes.
+DEFAULT_CATALOG = {
+    "Maruti Dzire": {"body": "sedan", "fuel": "cng", "price": 900000, "seats": 4},
+    "Toyota Etios": {"body": "sedan", "fuel": "petrol", "price": 750000, "seats": 4},
+    "Hyundai Aura": {"body": "sedan", "fuel": "cng", "price": 880000, "seats": 4},
+    "Toyota Innova Crysta": {"body": "suv", "fuel": "diesel", "price": 2200000, "seats": 7, "maint_per_km": 2.0},
+    "Tata Tigor EV": {"body": "sedan", "fuel": "ev", "price": 1250000, "seats": 4},
+    "Maruti WagonR": {"body": "hatchback", "fuel": "cng", "price": 700000, "seats": 4},
+    "Maruti Swift": {"body": "hatchback", "fuel": "petrol", "price": 720000, "seats": 4},
+    "Maruti Ertiga": {"body": "suv", "fuel": "cng", "price": 1100000, "seats": 6},
+}
+BODY_LABEL = {"hatchback": "Hatchback", "sedan": "Sedan", "suv": "SUV / MPV"}
+FUEL_LABEL = {"cng": "CNG", "petrol": "Petrol", "diesel": "Diesel", "ev": "Electric"}
 PEAK_HOURS = set(range(7, 11)) | set(range(17, 21))
 UNIT = {"petrol": "L", "diesel": "L", "cng": "kg", "ev": "kWh"}
 MIN_CELL = 12                     # trips needed before a platform/time cell is compared
@@ -39,18 +54,32 @@ class BusinessConfig:
     def __init__(self, path: str = ""):
         self.platforms = {k: dict(v) for k, v in DEFAULT_PLATFORMS.items()}
         self.costs = json.loads(json.dumps(DEFAULT_COSTS))
+        self.catalog = {k: dict(v) for k, v in DEFAULT_CATALOG.items()}
         path = path or os.getenv("BUSINESS_CONFIG_FILE", "")
         if path and os.path.exists(path):
             with open(path) as fh:
                 d = json.load(fh)
             for k, v in (d.get("platforms") or {}).items():
                 self.platforms.setdefault(k, {}).update(v)
+            for k, v in (d.get("catalog") or {}).items():
+                self.catalog.setdefault(k, {}).update(v)
             for k, v in (d.get("costs") or {}).items():
                 if isinstance(v, dict):
                     self.costs.setdefault(k, {}).update(v)
                 else:
                     self.costs[k] = v
         self.tz = float(self.costs["tz_offset_min"]) * 60.0
+
+    def model_info(self, model: Optional[str], fuel: Optional[str] = None, body: Optional[str] = None) -> dict:
+        c = self.catalog.get(model or "") or {}
+        return {"body": c.get("body") or body or "unknown", "fuel": c.get("fuel") or fuel or "unknown", "price": float(c.get("price") or 0),
+                "seats": c.get("seats")}
+
+    def maint_rate(self, model: Optional[str], fuel: Optional[str]) -> float:
+        c = self.catalog.get(model or "") or {}
+        if "maint_per_km" in c:
+            return float(c["maint_per_km"])
+        return float(self.costs["maint_per_km"].get(fuel or "", 1.2))
 
     def pname(self, key: str) -> str:
         return (self.platforms.get(key) or {}).get("name") or key.replace("_", " ").title()
@@ -62,7 +91,7 @@ class BusinessConfig:
         return int(((ts + self.tz) % 86400) // 3600)
 
     def assumptions(self) -> dict:
-        return {"platforms": self.platforms, "costs": self.costs, "peakHours": "07-11 and 17-21 local"}
+        return {"platforms": self.platforms, "costs": self.costs, "catalog": self.catalog, "peakHours": "07-11 and 17-21 local"}
 
 
 def _f(raw, k, default=0.0):
@@ -195,15 +224,20 @@ def analyse(trips: List[dict], cfg: BusinessConfig, now: float, since: float, mo
     for t in canc:
         canc_dev[t["device"]].append(t)
     vehicles = []
-    fleet_driver = fleet_fixed = 0.0
+    fleet_driver = fleet_fixed = fleet_maint = 0.0
     for dev in sorted(set(by_dev) | set(canc_dev)):
         rows, crow = by_dev.get(dev, []), canc_dev.get(dev, [])
         days = {cfg.day(t["ts"]) for t in rows}
         wdays = sum(today_w if d == today else 1.0 for d in days)
         b = block(rows, crow, wdays)
         drv, fixed = wdays * float(cfg.costs["driver_per_day"]), wdays * float(cfg.costs["fixed_per_day"])
-        b.update({"deviceId": dev, "model": (models.get(dev) or {}).get("model"), "fuelType": (rows[0]["fuel_type"] if rows else None),
-                  "driverPay": drv, "fixed": fixed, "profit": b["net"] - b["fuel"] - drv - fixed})
+        mdl = (models.get(dev) or {}).get("model")
+        fuel_t = rows[0]["fuel_type"] if rows else None
+        km_all = b["kmLoaded"] + b["kmEmpty"]
+        maint = km_all * cfg.maint_rate(mdl, fuel_t)
+        info = cfg.model_info(mdl, fuel_t, (models.get(dev) or {}).get("body"))
+        b.update({"deviceId": dev, "model": mdl, "fuelType": fuel_t, "bodyType": info["body"], "km": km_all, "maint": maint,
+                  "driverPay": drv, "fixed": fixed, "profit": b["net"] - b["fuel"] - maint - drv - fixed})
         b["profitPerDay"] = _pct(b["profit"], wdays)
         b["tripsPerDay"] = _pct(b["trips"], wdays)
         b["utilisation"] = min(1.0, _pct(b["busyHours"], shift_h * wdays))
@@ -220,11 +254,12 @@ def analyse(trips: List[dict], cfg: BusinessConfig, now: float, since: float, mo
         b["platformMix"] = {k: round(v / len(rows), 3) for k, v in mix.items()} if rows else {}
         fleet_driver += drv
         fleet_fixed += fixed
+        fleet_maint += maint
         vehicles.append(b)
 
     f = block(done, canc, sum(v["days"] for v in vehicles))
-    f["driverPay"], f["fixed"] = fleet_driver, fleet_fixed
-    f["profit"] = f["net"] - f["fuel"] - fleet_driver - fleet_fixed
+    f["driverPay"], f["fixed"], f["maint"] = fleet_driver, fleet_fixed, fleet_maint
+    f["profit"] = f["net"] - f["fuel"] - fleet_maint - fleet_driver - fleet_fixed
     vdays = f["days"] or 1.0
     f["profitPerCabDay"] = f["profit"] / vdays
     f["tripsPerCabDay"] = f["trips"] / vdays
@@ -352,7 +387,7 @@ def insights(a: dict, cfg: BusinessConfig, live: Dict[str, dict], events: List[d
         km_day = (fleet["kmLoaded"] + fleet["kmEmpty"]) / days_w
         per_km = fleet["fuel"] / max(1.0, fleet["kmLoaded"] + fleet["kmEmpty"])
         save = km_day * 0.05 * per_km
-        parts = sorted([("platform fees", fleet["fees"]), ("fuel and energy", fleet["fuel"]), ("driver pay", fleet["driverPay"]), ("fixed costs", fleet["fixed"])], key=lambda x: -x[1])
+        parts = sorted([("platform fees", fleet["fees"]), ("fuel and energy", fleet["fuel"]), ("servicing and repairs", fleet["maint"]), ("driver pay", fleet["driverPay"]), ("fixed costs", fleet["fixed"])], key=lambda x: -x[1])
         add("margin", "high" if fleet["margin"] < 0 else "medium", "Profit margin is only %.0f%% of fares" % (fleet["margin"] * 100),
             "Of every ₹100 in fares, %s. Net profit is %s per cab per day. Based on %d trips." %
             (", ".join("₹%.0f goes to %s" % (v / max(1.0, fleet["gross"]) * 100, n) for n, v in parts), _money(fleet["profitPerCabDay"]), fleet["trips"]),
@@ -404,3 +439,117 @@ def _zones_now(a: dict, cfg: BusinessConfig, now: float) -> dict:
             score.append((n, z["zone"]))
     score.sort(reverse=True)
     return {"label": "%02d:00 and %02d:00" % ((h - 1) % 24, (h + 2) % 24), "zones": [z for _, z in score[:3]]}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+def planning(vehicles: List[dict], cfg: BusinessConfig, issues: Optional[Dict[str, bool]] = None) -> dict:
+    """Compare cabs by fuel type, body type and model: earnings, running cost per km, payback. Used to decide what to buy."""
+    issues = issues or {}
+    wd = float(cfg.costs["working_days_per_month"])
+
+    def agg(vs: List[dict], key: str, label: str, **extra) -> dict:
+        days = sum(v["days"] for v in vs) or 1.0
+        trips = sum(v["trips"] for v in vs)
+        gross, net = sum(v["gross"] for v in vs), sum(v["net"] for v in vs)
+        fuel, maint = sum(v["fuel"] for v in vs), sum(v["maint"] for v in vs)
+        drv, fixed = sum(v["driverPay"] for v in vs), sum(v["fixed"] for v in vs)
+        km = sum(v["km"] for v in vs) or 1.0
+        rated = sum(v["ratedTrips"] for v in vs)
+        prices = [cfg.model_info(v["model"], v["fuelType"])["price"] for v in vs]
+        price = sum(prices) / len(prices) if prices and all(prices) else 0.0
+        profit = net - fuel - maint - drv - fixed
+        per_day = profit / days
+        return {"key": key, "label": label, "cabs": len(vs), "trips": trips, "avgFare": gross / trips if trips else 0.0,
+                "tripsPerCabDay": trips / days, "utilisation": sum(v["utilisation"] * v["days"] for v in vs) / days,
+                "avgRating": (sum((v["avgRating"] or 0) * v["ratedTrips"] for v in vs) / rated) if rated else None,
+                "earnPerKm": net / km, "fuelPerKm": fuel / km, "runningPerKm": (fuel + maint) / km, "allInPerKm": (fuel + maint + drv + fixed) / km,
+                "profitPerCabDay": per_day, "monthlyProfitPerCab": per_day * wd, "price": price,
+                "paybackMonths": (price / (per_day * wd)) if price and per_day > 0 else None,
+                "issueCabs": sum(1 for v in vs if issues.get(v["deviceId"])), "devices": [v["deviceId"] for v in vs], **extra}
+
+    def groups(keyfn, labelfn, **extrafn):
+        d: Dict[str, List[dict]] = defaultdict(list)
+        for v in vehicles:
+            if v["trips"]:
+                d[keyfn(v)].append(v)
+        out = [agg(vs, k, labelfn(k, vs), **{n: f(k, vs) for n, f in extrafn.items()}) for k, vs in d.items()]
+        out.sort(key=lambda g: -g["profitPerCabDay"])
+        return out
+
+    by_model = groups(lambda v: v["model"] or "Unknown", lambda k, vs: k,
+                      body=lambda k, vs: vs[0]["bodyType"], fuel=lambda k, vs: vs[0]["fuelType"],
+                      seats=lambda k, vs: cfg.model_info(k, vs[0]["fuelType"])["seats"])
+    return {"byBody": groups(lambda v: v["bodyType"], lambda k, vs: BODY_LABEL.get(k, k.title())),
+            "byFuel": groups(lambda v: v["fuelType"] or "unknown", lambda k, vs: FUEL_LABEL.get(k, k.title())),
+            "byModel": by_model, "workingDays": wd}
+
+
+def buy_insights(plan: dict, cfg: BusinessConfig) -> List[dict]:
+    """What to buy next, from the comparison. Each insight states its sample size; thin samples are flagged."""
+    out: List[dict] = []
+    models = [m for m in plan["byModel"] if m["trips"] >= 40]
+    if len(models) < 2:
+        return out
+
+    def sample(g):
+        return "%d cab%s, %d trips" % (g["cabs"], "" if g["cabs"] == 1 else "s", g["trips"])
+
+    def thin(*gs):
+        return " Only %d cab%s behind this, so treat it as an early signal." % (min(g["cabs"] for g in gs), "" if min(g["cabs"] for g in gs) == 1 else "s") if min(g["cabs"] for g in gs) < 3 else ""
+
+    def add(kind, sev, title, body, action, ev):
+        out.append({"id": "%s-%d" % (kind, len(out)), "kind": kind, "severity": sev, "title": title, "body": body, "action": action, "impactPerDay": None, "evidence": ev, "devices": []})
+
+    lbl = lambda g: g["label"] if "SUV" in g["label"] or g["label"].isupper() else g["label"].lower()
+
+    def compare(groups, what):
+        gs = [g for g in groups if g["cabs"] >= 2 and g["trips"] >= 60]
+        if len(gs) < 2:
+            return
+        inf = float("inf")
+        pb = lambda g: g["paybackMonths"] if g["paybackMonths"] else inf
+        if all(g["price"] for g in gs):
+            best, worst = min(gs, key=pb), max(gs, key=pb)
+            if best["paybackMonths"] is None or pb(best) > pb(worst) * 0.85:
+                return
+        else:
+            best, worst = gs[0], gs[-1]
+            if best["profitPerCabDay"] <= 0 or best["profitPerCabDay"] < worst["profitPerCabDay"] * 1.1:
+                return
+        pay = lambda g: ("about %.0f months" % g["paybackMonths"]) if g["paybackMonths"] else "never pays back"
+        why = []
+        if best["runningPerKm"] < worst["runningPerKm"] * 0.9:
+            why.append("fuel and upkeep cost ₹%.1f a km against ₹%.1f" % (best["runningPerKm"], worst["runningPerKm"]))
+        if best["avgFare"] > worst["avgFare"] * 1.08:
+            why.append("fares average ₹%.0f against ₹%.0f" % (best["avgFare"], worst["avgFare"]))
+        if best["price"] and worst["price"] and best["price"] > worst["price"] * 1.15:
+            why.append("it costs more to buy, but earns it back")
+        add("buy_" + what, "medium", "%s cabs pay back faster than %s" % (best["label"], lbl(worst)),
+            "%s: %s, ₹%s a day each (%s). %s: %s, ₹%s a day (%s)%s. Before loan payments." % (best["label"], pay(best), "{:,.0f}".format(best["profitPerCabDay"]), sample(best), worst["label"], pay(worst), "{:,.0f}".format(worst["profitPerCabDay"]), sample(worst), (". Why: " + "; ".join(why)) if why else "") + thin(best, worst),
+            "When adding cabs, lean towards %s over %s unless riders in your area pay a premium for the other." % (lbl(best), lbl(worst)),
+            {"best": best["key"], "worst": worst["key"], "gainPerDay": best["profitPerCabDay"] - worst["profitPerCabDay"]})
+
+    compare(plan["byFuel"], "fuel")
+    compare(plan["byBody"], "body")
+    ranked = [m for m in models if m["paybackMonths"]]
+    if ranked:
+        top = min(ranked, key=lambda m: m["paybackMonths"])
+        add("buy_model", "high", "%s pays back fastest: about %.0f months" % (top["label"], top["paybackMonths"]),
+            "At an assumed ₹%.1f lakh it earns ₹%s a day, ₹%s a month, with running cost of ₹%.1f a km (%s). Payback is price divided by monthly profit before loan payments.%s" %
+            (top["price"] / 1e5, "{:,.0f}".format(top["profitPerCabDay"]), "{:,.0f}".format(top["monthlyProfitPerCab"]), top["runningPerKm"], sample(top), thin(top)),
+            "Make it the first candidate for your next purchase. Check the real price and the loan terms before deciding.", {"model": top["key"], "paybackMonths": top["paybackMonths"]})
+    weak = [m for m in models if (m["paybackMonths"] is None or m["paybackMonths"] > 72) and m["cabs"] >= 1]
+    if weak:
+        w = min(weak, key=lambda m: m["profitPerCabDay"])
+        add("buy_avoid", "medium", "%s earns too little to justify its price" % w["label"],
+            "It makes ₹%s a day (%s) with running cost of ₹%.1f a km%s. At an assumed ₹%.1f lakh it %s." %
+            ("{:,.0f}".format(w["profitPerCabDay"]), sample(w), w["runningPerKm"], ", and it has had maintenance issues" if w["issueCabs"] else "", w["price"] / 1e5,
+             "does not pay back" if w["paybackMonths"] is None else "takes %.0f months to pay back" % w["paybackMonths"]) + thin(w),
+            "Do not add more of this model. Consider replacing it when its loan or permit ends.", {"model": w["key"]})
+    ev = next((g for g in plan["byFuel"] if g["key"] == "ev" and g["cabs"] >= 1), None)
+    cng = next((g for g in plan["byFuel"] if g["key"] == "cng" and g["cabs"] >= 1), None)
+    if ev and cng and ev["fuelPerKm"] < cng["fuelPerKm"]:
+        add("buy_ev", "info", "Electric cabs spend ₹%.1f a km on energy against ₹%.1f for CNG" % (ev["fuelPerKm"], cng["fuelPerKm"]),
+            "That is %.0f%% cheaper per kilometre (%s versus %s). The comparison leaves out charging time and the higher purchase price." % ((1 - ev["fuelPerKm"] / cng["fuelPerKm"]) * 100, sample(ev), sample(cng)),
+            "Consider electric only if your drivers can charge near where they work, since waiting to charge costs trips.", {"ev": ev["fuelPerKm"], "cng": cng["fuelPerKm"]})
+    return out
