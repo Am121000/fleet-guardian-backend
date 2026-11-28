@@ -48,6 +48,7 @@ import socket, sys
 p = int(sys.argv[1])
 for port in range(p, p + 20):
     s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # same behaviour as uvicorn: ignore sockets still closing
     try:
         s.bind(("127.0.0.1", port)); s.close(); print(port); break
     except OSError:
