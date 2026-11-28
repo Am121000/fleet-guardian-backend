@@ -1,7 +1,8 @@
 """Driver safety scorecards, leaderboard and rule-based coaching tips.
 
-The telemetry schema carries no driver identity, so each vehicle is treated as one driver. Names are synthetic
-(derived from the device id) unless DRIVERS_FILE maps device ids to real names: {"VH-1001": "A. Rao", ...}.
+The telemetry schema carries no driver identity, so each vehicle is treated as one driver, numbered after the
+vehicle ("Driver 1" is VH-1001, "Driver 4" is TRUCK_004) unless DRIVERS_FILE maps device ids to real names:
+{"VH-1001": "A. Rao", ...}.
 Scores come from session statistics the engine already tracks: distance driven, time over the limit, speeding
 episodes (by road), hard braking (and whether it happened at a junction), zone violations and engine overheating.
 """
@@ -9,14 +10,8 @@ from __future__ import annotations
 
 import json
 import os
-import zlib
+import re
 from typing import Dict, List, Optional
-
-FIRST = ["Aarav", "Vihaan", "Arjun", "Rohan", "Karan", "Ishaan", "Aditya", "Kabir", "Dev", "Ravi", "Sanjay", "Manoj",
-         "Priya", "Ananya", "Diya", "Meera", "Kavya", "Neha", "Pooja", "Isha", "Suresh", "Mahesh", "Naveen", "Vikram",
-         "Deepak", "Anil", "Harish", "Kiran", "Lakshmi", "Sunita", "Rekha", "Geeta", "Farhan", "Imran", "Salman", "Zoya"]
-LAST = ["Kumar", "Sharma", "Reddy", "Nair", "Iyer", "Gowda", "Patil", "Rao", "Shetty", "Menon", "Joshi", "Naidu",
-        "Bhat", "Hegde", "Pillai", "Das", "Singh", "Khan", "Mehta", "Kulkarni"]
 
 # Penalty model: points lost per incident rate (per 100 km), each capped so one habit cannot zero a score.
 W = {"overspeed": (1.0, 35.0), "brake": (2.0, 25.0), "geofence": (3.0, 20.0), "engine": (1.5, 10.0)}
@@ -28,6 +23,7 @@ CALIBRATING_KM = 3.0
 class DriverDirectory:
     def __init__(self, path: str = ""):
         self.names: Dict[str, str] = {}
+        self._seq: Dict[str, int] = {}
         if path and os.path.exists(path):
             with open(path) as fh:
                 self.names = {str(k): str(v) for k, v in json.load(fh).items()}
@@ -35,8 +31,15 @@ class DriverDirectory:
     def name(self, device: str) -> str:
         if device in self.names:
             return self.names[device]
-        h = zlib.crc32(device.encode())
-        return "%s %s" % (FIRST[h % len(FIRST)], LAST[(h // 7) % len(LAST)])
+        m = re.search(r"(\d+)$", device)
+        if m:
+            n = int(m.group(1))
+            n = n - 1000 if n > 1000 else n                  # VH-1001 -> Driver 1
+            if n >= 1:
+                return "Driver %d" % n
+        if device not in self._seq:                          # no number in the id: number by first appearance
+            self._seq[device] = 101 + len(self._seq)
+        return "Driver %d" % self._seq[device]
 
 
 def grade(score: float) -> str:

@@ -19,7 +19,7 @@ Related repos: `fleet-guardian-simulator` (data source) and `fleet-guardian-fron
 | Detection | Overspeed against each road's own limit (OpenStreetMap), geofences (built-in plus drawn at runtime), engine temperature, hard braking (derived, with junction detection). |
 | Risk | Explainable 0 to 100 score from incident episodes in a 30 min window, with per-signal caps. |
 | Forecasts | Streaming (no training): time to overheat, fuel range and nearest station, risk in 10 min. A backtest ships in `scripts/backtest.py`. |
-| Drivers | Scorecards, leaderboard, rule-based coaching tips. Each vehicle is treated as one driver (the feed has no driver id); names are synthetic. |
+| Drivers | Scorecards, leaderboard, rule-based coaching tips. Each vehicle is treated as one driver (the feed has no driver id); drivers are numbered after their vehicle (Driver 1 = VH-1001). |
 | Maintenance | Per-vehicle trends vs its own baseline: cooling-system drift, tyre leaks (with time to limit), battery decline. Rule-based advisories, not a trained failure model. |
 | City events | Upserted by `event_id`; for each, vehicles near the venue and a slowdown index versus the rest of the fleet. Event data from the simulator is synthetic. |
 | Trip replay | `GET /api/drivers/{id}/trip`: the path, incidents pinned on it and trip stats, from stored telemetry (default last 6 h). |

@@ -141,7 +141,9 @@ def test_drivers_api(tmp_path):
         card = c.get("/api/drivers/VH-1").json()
         assert card["rank"] in (1, 2) and card["of"] == 2 and card["tips"] and card["breakdown"]
         assert c.get("/api/drivers/NOPE").status_code == 404
-    assert DriverDirectory().name("VH-1001") == DriverDirectory().name("VH-1001")      # synthetic names are stable
+    assert DriverDirectory().name("VH-1001") == DriverDirectory().name("VH-1001")      # names are stable
+    d = DriverDirectory()
+    assert [d.name("VH-1001"), d.name("VH-1012"), d.name("TRUCK_004"), d.name("ABC")] == ["Driver 1", "Driver 12", "Driver 4", "Driver 101"]
 
 
 # ------------------------------------------------------------------ critical-alert topic
