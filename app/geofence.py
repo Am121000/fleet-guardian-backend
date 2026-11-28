@@ -10,7 +10,7 @@ DEFAULT_ZONES = [
     {"id": "ops-area", "name": "Bengaluru Operating Area", "kind": "allowed",
      "shape": "circle", "center": [12.9716, 77.5946], "radius_m": 7000},
     {"id": "school-zone", "name": "Cubbon Park School Zone", "kind": "restricted",
-     "shape": "circle", "center": [12.9763, 77.5929], "radius_m": 600},
+     "shape": "circle", "center": [12.9763, 77.5929], "radius_m": 250},
     {"id": "no-go-east", "name": "Old Airport Rd No-Go", "kind": "restricted",
      "shape": "polygon",
      "points": [[12.962, 77.636], [12.962, 77.648], [12.953, 77.648], [12.953, 77.636]]},

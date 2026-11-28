@@ -15,6 +15,10 @@ class RiskConfig:
     # Detection thresholds
     speed_limit_kmh: float = field(default_factory=lambda: _f("SPEED_LIMIT_KMH", 80))
     overspeed_critical_excess: float = field(default_factory=lambda: _f("OVERSPEED_CRITICAL_EXCESS", 30))
+    # Real telematics ignore momentary or marginal speeding: it must exceed the limit by more than the tolerance
+    # and stay there for a few seconds before it counts as an incident.
+    overspeed_tolerance_kmh: float = field(default_factory=lambda: _f("OVERSPEED_TOLERANCE_KMH", 4))
+    overspeed_min_s: float = field(default_factory=lambda: _f("OVERSPEED_MIN_S", 5))
     temp_warn_c: float = field(default_factory=lambda: _f("TEMP_WARN_C", 100))
     temp_critical_c: float = field(default_factory=lambda: _f("TEMP_CRITICAL_C", 110))
     hysteresis: float = field(default_factory=lambda: _f("HYSTERESIS", 3))

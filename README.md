@@ -16,7 +16,7 @@ Related repos: `fleet-guardian-simulator` (data source) and `fleet-guardian-fron
 | Area | Detail |
 |---|---|
 | Ingest | Condense fleet-telemetry schema (`asset_id`, `speed_kmh`, `gps{}`, ...) and the older flat schema. `event_type: city_event` messages are city events. Kafka consumer or `POST /api/ingest`. Bad messages are rejected and counted, never crash the service. |
-| Detection | Overspeed against each road's own limit (OpenStreetMap), geofences (built-in plus drawn at runtime), engine temperature, hard braking (derived, with junction detection). |
+| Detection | Overspeed against each road's own limit (OpenStreetMap), counted only when more than 4 km/h over for at least 5 s (`OVERSPEED_TOLERANCE_KMH`, `OVERSPEED_MIN_S`), so brief or marginal speeding is ignored like in real telematics products; geofences (built-in plus drawn at runtime), engine temperature, hard braking (derived, with junction detection). |
 | Risk | Explainable 0 to 100 score from incident episodes in a 30 min window, with per-signal caps. |
 | Forecasts | Streaming (no training): time to overheat, fuel range and nearest station, risk in 10 min. A backtest ships in `scripts/backtest.py`. |
 | Drivers | Scorecards, leaderboard, rule-based coaching tips. Each vehicle is treated as one driver (the feed has no driver id); drivers are numbered after their vehicle (Driver 1 = VH-1001). |
@@ -49,6 +49,7 @@ is busy it picks the next one (then update `API_BASE` in the frontend's `config.
 |---|---|---|
 | `PORT` | 8080 | port for `python main.py` (Condense: set the exposed HTTP port to this) |
 | `SOURCE` | `http` | `http`, `kafka` or `sim` |
+| `OVERSPEED_TOLERANCE_KMH`, `OVERSPEED_MIN_S` | 4, 5 | speeding must exceed the limit by more than this and last this long to count |
 | `CORS_ORIGINS` | `*` | allowed browser origins, comma separated (set to your frontend URL in production) |
 | `INGEST_TOKEN` | empty | if set, `/api/ingest` and the webhook need `Authorization: Bearer <token>` |
 | `API_TOKEN` | empty | if set, zone edits, test alerts and scale runs need the token. It is a deterrent, not real auth: the frontend config is visible to anyone who opens the page |

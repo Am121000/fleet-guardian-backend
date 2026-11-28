@@ -98,6 +98,8 @@ class VehicleState:
         self.last: Optional[dict] = None
         self.episodes: List[dict] = []           # {type, ts, severity, points_hint, ...}
         self.overspeed: Optional[dict] = None    # active overspeed episode
+        self.os_since: Optional[float] = None    # when a not-yet-confirmed overspeed started
+        self.os_peak = 0.0
         self.temp_level = 0                      # 0 ok, 1 warn, 2 critical
         self.temp_episode: Optional[dict] = None
         self.geo_open: Dict[str, dict] = {}      # zone_id -> open violation episode
@@ -201,24 +203,31 @@ class FleetEngine:
                 vs.active_s += dt0
                 if excess > 3.0:
                     vs.over_s += dt0
-        if excess > 0:
-            if vs.overspeed is None:
-                crit = excess >= crit_excess
+        over = excess > c.overspeed_tolerance_kmh
+        if over and vs.overspeed is None:                                  # candidate: must be sustained to count
+            if vs.os_since is None:
+                vs.os_since, vs.os_peak = ts, excess
+            vs.os_peak = max(vs.os_peak, excess)
+            if ts - vs.os_since >= c.overspeed_min_s:
+                crit = vs.os_peak >= crit_excess
                 key = road_name or (("%s road" % road["cls"]) if road else "unmapped road")
-                vs.overspeed = {"type": "overspeed", "ts": ts, "peak_excess": excess, "critical": crit, "limit": limit,
+                vs.overspeed = {"type": "overspeed", "ts": ts, "peak_excess": vs.os_peak, "critical": crit, "limit": limit,
                                 "road": key}
+                vs.os_since = None
                 vs.episodes.append(vs.overspeed)
                 vs.st["overspeed"] += 1
                 vs.st["roads"].setdefault(key, [0, limit, 0.0])[0] += 1
                 emit("overspeed", "critical" if crit else "warning",
                      "Overspeed: %.0f km/h (limit %g)" % (ev["speed"], limit),
                      {"speed": ev["speed"], "limit": limit, "road": road_name, "cls": road["cls"] if road else None})
-            else:
-                vs.overspeed["peak_excess"] = max(vs.overspeed["peak_excess"], excess)
-                if excess >= crit_excess and not vs.overspeed["critical"]:
-                    vs.overspeed["critical"] = True
-                    emit("overspeed", "critical", "Overspeed escalated: %.0f km/h" % ev["speed"],
-                         {"speed": ev["speed"], "limit": limit, "road": road_name, "escalation": True})
+        elif not over and vs.overspeed is None:
+            vs.os_since = None
+        if vs.overspeed is not None and excess > 0:
+            vs.overspeed["peak_excess"] = max(vs.overspeed["peak_excess"], excess)
+            if excess >= crit_excess and not vs.overspeed["critical"]:
+                vs.overspeed["critical"] = True
+                emit("overspeed", "critical", "Overspeed escalated: %.0f km/h" % ev["speed"],
+                     {"speed": ev["speed"], "limit": limit, "road": road_name, "escalation": True})
         elif vs.overspeed is not None and excess <= -c.hysteresis:
             ep = vs.overspeed
             vs.st["closed"] += 1
