@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS forecast_log(
   temp REAL, temp_eta REAL, fuel REAL, fuel_min REAL);
 CREATE INDEX IF NOT EXISTS ix_fc_dev_ts ON forecast_log(device, ts);
 CREATE TABLE IF NOT EXISTS custom_zones(id TEXT PRIMARY KEY, name TEXT, kind TEXT, spec TEXT, created REAL);
+CREATE TABLE IF NOT EXISTS trips(trip_id TEXT PRIMARY KEY, device TEXT, platform TEXT, status TEXT, ts REAL, data TEXT);
+CREATE INDEX IF NOT EXISTS ix_trips_ts ON trips(ts);
 """
 PG_DDL = """
 CREATE TABLE IF NOT EXISTS telemetry(
@@ -43,6 +45,8 @@ CREATE TABLE IF NOT EXISTS forecast_log(
   temp DOUBLE PRECISION, temp_eta DOUBLE PRECISION, fuel DOUBLE PRECISION, fuel_min DOUBLE PRECISION);
 CREATE INDEX IF NOT EXISTS ix_fc_dev_ts ON forecast_log(device, ts);
 CREATE TABLE IF NOT EXISTS custom_zones(id TEXT PRIMARY KEY, name TEXT, kind TEXT, spec TEXT, created DOUBLE PRECISION);
+CREATE TABLE IF NOT EXISTS trips(trip_id TEXT PRIMARY KEY, device TEXT, platform TEXT, status TEXT, ts DOUBLE PRECISION, data TEXT);
+CREATE INDEX IF NOT EXISTS ix_trips_ts ON trips(ts);
 """
 
 
@@ -239,6 +243,17 @@ class Store:
     def list_zones(self) -> List[dict]:
         with self.lock:
             return [json.loads(r["spec"]) for r in self.db.q("SELECT spec FROM custom_zones ORDER BY created")]
+
+    # -- cab trips (kept long term; upserted by trip id so a replayed backfill never duplicates) ------------
+    def upsert_trip(self, t: dict) -> None:
+        with self.lock:
+            self.db.x("INSERT INTO trips(trip_id,device,platform,status,ts,data) VALUES(?,?,?,?,?,?) ON CONFLICT(trip_id) DO UPDATE SET "
+                      "device=excluded.device, platform=excluded.platform, status=excluded.status, ts=excluded.ts, data=excluded.data",
+                      (t["id"], t["device"], t["platform"], t["status"], t["ts"], json.dumps({k: v for k, v in t.items() if not k.startswith("_")})))
+
+    def load_trips(self, since: float) -> List[dict]:
+        with self.lock:
+            return [json.loads(r["data"]) for r in self.db.q("SELECT data FROM trips WHERE ts>=? ORDER BY ts", (since,))]
 
     def add_incident(self, inc: dict) -> int:
         with self.lock:

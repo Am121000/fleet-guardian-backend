@@ -24,6 +24,7 @@ Related repos: `fleet-guardian-simulator` (data source) and `fleet-guardian-fron
 | City events | Upserted by `event_id`; for each, vehicles near the venue and a slowdown index versus the rest of the fleet. Event data from the simulator is synthetic. |
 | Trip replay | `GET /api/drivers/{id}/trip`: the path, incidents pinned on it and trip stats, from stored telemetry (default last 6 h). |
 | Report | `GET /api/report` (JSON) and `/api/report.html` (printable, Save as PDF). |
+| Cab business | `cab_trip` events (started, completed, cancelled) from ride-hailing platforms become earnings, platform comparison (Uber, Ola, Rapido, Namma Yatri), cost and profit KPIs and rule-based recommendations: `/api/business/summary`, `/api/insights`, `/api/trips`. Platform fees, fuel prices, driver pay and fixed costs are **assumptions** in `app/business.py`, overridable with `BUSINESS_CONFIG_FILE`. Trip data comes from the simulator, so it is simulated. |
 | Alerts topic | Critical incidents can be published to their own Kafka topic (`ALERTS_TOPIC`); `/api/alerts/webhook` accepts a Condense HTTP Output connector. |
 | Scale test | `./run.sh sim` plus `scripts/loadtest.py`: pipeline throughput from 100 to 10,000 vehicles (processing only, no Kafka or browser). |
 

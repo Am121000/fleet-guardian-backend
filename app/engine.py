@@ -6,6 +6,7 @@ Risk is computed from episodes inside a rolling window, with a cap per signal.
 from __future__ import annotations
 
 import math
+import os
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
@@ -14,6 +15,9 @@ from .forecast import FleetForecaster
 from .roads import RoadNetwork
 from .geofence import GeofenceTracker, Zone
 from .maintenance import MaintTracker
+
+
+TZ_S = float(os.getenv("TZ_OFFSET_MIN", "330")) * 60.0      # local time for the online-hours counter
 
 
 class ValidationError(ValueError):
@@ -85,6 +89,8 @@ def normalize(raw: dict) -> dict:
         "odo": _num(raw, "odometer_km"),
         "heading": _num(raw, "heading_deg"),
         "model": raw.get("make_model"),
+        "fuel_type": raw.get("fuel_type"), "cab_state": raw.get("cab_state"), "platform": raw.get("platform"),
+        "trip_id": raw.get("trip_id"), "loaded": bool(raw["loaded"]) if raw.get("loaded") is not None else None,
     }
 
 
@@ -118,6 +124,8 @@ class VehicleState:
         self.fc_cache: Optional[dict] = None
         self.fc_ts = -1e18
         self.maint = MaintTracker()
+        self.online_s = 0.0                       # seconds not offline since local midnight
+        self.online_day = None
         self.model: Optional[str] = None
 
 
@@ -284,6 +292,12 @@ class FleetEngine:
             inc["score_after"] = vs.score
         self.fc.update(dev, ev, incidents)
         vs.maint.update(ev, vs.st["engine"])
+        if ev.get("cab_state") is not None:
+            day = int((ts + TZ_S) // 86400)
+            if vs.online_day != day:
+                vs.online_day, vs.online_s = day, 0.0
+            if prev is not None and prev.get("cab_state") not in (None, "offline") and 0 < ts - prev["ts"] <= 30:
+                vs.online_s += ts - prev["ts"]
         if ev.get("model"):
             vs.model = ev["model"]
         return self.snapshot(vs, forecast), incidents
@@ -361,4 +375,6 @@ class FleetEngine:
             "road": vs.road["name"] if vs.road and vs.road["name"] else None,
             "speedLimit": vs.limit or self.cfg.speed_limit_kmh,
             "forecast": fc, "maintenance": vs.maint.report(), "model": vs.model, "odometerKm": ev.get("odo"),
+            "fuelType": ev.get("fuel_type"), "cabState": ev.get("cab_state"), "platform": ev.get("platform"), "loaded": ev.get("loaded"),
+            "tripId": ev.get("trip_id"), "onlineHours": round(vs.online_s / 3600.0, 2),
         }

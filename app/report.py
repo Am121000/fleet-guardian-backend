@@ -28,7 +28,8 @@ def build(core, now: float = 0.0) -> dict:
     maint.sort(key=lambda r: -r["priority"])
     crit = core.store.incidents(limit=10, severity="critical", since=now - 3600)
     acc = accuracy(pair_forecasts(core.store.forecast_rows(), core.s.forecast.horizon_s))
-    return {
+    biz = core.business(7) if core.ledger.trips else None
+    return {"business": biz, 
         "generatedAt": now, "summary": core.summary(),
         "incidentsLastHour": core.store.count_by_type(now - 3600),
         "bestDrivers": cards[:5], "worstDrivers": list(reversed(cards[-5:])) if cards else [],
@@ -36,6 +37,26 @@ def build(core, now: float = 0.0) -> dict:
         "events": core.events.analysis(core.engine.vehicles, now), "forecastAccuracy": acc,
         "fleetAverageDriverScore": round(sum(c["score"] for c in cards) / len(cards), 1) if cards else None,
     }
+
+
+def _inr(x) -> str:
+    return ("-" if x < 0 else "") + "&#8377;{:,.0f}".format(abs(x))
+
+
+def _business_html(b) -> str:
+    if not b:
+        return ""
+    f = b["fleet"]
+    kpis = ("<div class=\"kpis\"><div class=\"kpi\"><b>%s</b><span class=\"muted\">net profit, 7 days</span></div>"
+            "<div class=\"kpi\"><b>%s</b><span class=\"muted\">profit per cab per day</span></div>"
+            "<div class=\"kpi\"><b>%.0f%%</b><span class=\"muted\">utilisation</span></div>"
+            "<div class=\"kpi\"><b>%.0f%%</b><span class=\"muted\">empty km</span></div></div>") % (_inr(f["profit"]), _inr(f["profitPerCabDay"]), f["utilisation"] * 100, f["emptyShare"] * 100)
+    rows = [[_e(p["name"]), str(p["trips"]), _inr(p["avgFare"]), "%.0f%%" % (p["takeRate"] * 100), _inr(p["netPerBusyHour"]),
+             "%.0f%%" % (p["cancelRate"] * 100), "%.2f" % p["avgRating"] if p["avgRating"] else "-", _inr(p["net"])] for p in b["platforms"]]
+    plat = _table(["Platform", "Trips", "Avg fare", "Cut kept", "Net / busy hour", "Cancel", "Rating", "Net total"], rows, "No trips yet.")
+    ins = "".join("<li><b>%s</b><br><span class=\"muted\">%s</span><br>%s</li>" % (_e(i["title"]), _e(i["body"]), _e(i["action"])) for i in b["insights"][:5])
+    return ("<h2>Earnings and platforms (last 7 days)</h2>%s%s<h2>Recommendations</h2>%s<p class=\"muted\">%s</p>" %
+            (kpis, plat, "<ul>%s</ul>" % ins if ins else "<p class=\"muted\">Not enough trips yet.</p>", _e(b["dataNote"])))
 
 
 def _e(x) -> str:
@@ -90,6 +111,7 @@ button{background:#0a0a0b;color:#fff;border:0;border-radius:999px;padding:8px 16
 <div class="kpi"><b>%(crit)s</b><span class="muted">had a critical alert</span></div>
 <div class="kpi"><b>%(risk)s</b><span class="muted">average risk</span></div>
 <div class="kpi"><b>%(drv)s</b><span class="muted">avg driver score</span></div></div>
+%(biz)s
 <h2>Incidents in the last hour</h2>%(inc)s
 <h2>Latest critical incidents</h2>%(crit_tbl)s
 <h2>Best drivers</h2>%(best)s
@@ -108,5 +130,5 @@ button{background:#0a0a0b;color:#fff;border:0;border-radius:999px;padding:8px 16
         "fuel": _table(["Driver", "Vehicle", "Fuel", "Time left", "Nearest station"], fuel, "No vehicle needs fuel."),
         "mt": _table(["Driver", "Vehicle", "Status", "Why", "Recommended action"], mt, "No maintenance needed from current trends."),
         "ev": _table(["Event", "Status", "Vehicles near", "Slowdown", "Advice"], ev, "No events right now."),
-        "acc": _e(acc_txt),
+        "acc": _e(acc_txt), "biz": _business_html(r.get("business")),
     }

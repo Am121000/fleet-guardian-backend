@@ -23,6 +23,7 @@ from .config import Settings
 from . import report as report_mod
 from .drivers import DriverDirectory, leaderboard, rank_cards, scorecard
 from .engine import FleetEngine, ValidationError, normalize, risk_level
+from .business import BusinessConfig, TripLedger, analyse, fees_for, insights, parse_trip
 from .events import EventManager
 from .forecast import load_stations
 from .geofence import Zone, load_zones, parse_zone
@@ -72,6 +73,11 @@ class App:
         self.store = Store(settings.database_url or settings.db_path, telemetry_every_s=settings.telemetry_store_every_s,
                            forecast_every_s=settings.forecast.log_every_s, retention_s=settings.retention_h * 3600)
         self.events = EventManager()
+        self.biz = BusinessConfig()
+        self.ledger = TripLedger()
+        for t in self.store.load_trips(time.time() - 30 * 86400):
+            self.ledger.add(t)
+        self._bcache: dict = {}
         self.base_zones = load_zones(settings.zones_file)
         self.zones: List[Zone] = list(self.base_zones) + [Zone(z) for z in self.store.list_zones()]
         self.stations = load_stations(settings.stations_file)
@@ -88,14 +94,61 @@ class App:
         self.scale: dict = {"proc": None, "out": None, "plan": None, "started": None, "error": None}
 
     # -- ingestion ---------------------------------------------------------------------------
+    # -- cab business ------------------------------------------------------------------------------
+    def _models(self) -> dict:
+        return {d: {"model": vs.model} for d, vs in self.engine.vehicles.items()}
+
+    def today_cards(self) -> dict:
+        now = time.time()
+        key = (self.ledger.version, int(now // 20))
+        if self._bcache.get("today_key") != key:
+            since = (now + self.biz.tz) // 86400 * 86400 - self.biz.tz
+            a = analyse(self.ledger.between(since), self.biz, now, since, self._models())
+            self._bcache["today_key"] = key
+            self._bcache["today"] = {v["deviceId"]: {"trips": v["trips"], "net": v["net"]} for v in a["vehicles"]}
+            self._bcache["today_fleet"] = a["fleet"]
+        return self._bcache["today"]
+
+    def business(self, days: int) -> dict:
+        now = time.time()
+        key = ("biz", days, self.ledger.version, int(now // 5))
+        if self._bcache.get("biz_key") != key:
+            since = now - days * 86400
+            a = analyse(self.ledger.between(since), self.biz, now, since, self._models())
+            live = {d: {"maintenance": vs.maint.report(), "explanation": vs.explanation, "cabState": (vs.last or {}).get("cab_state"),
+                        "onlineHours": vs.online_s / 3600.0} for d, vs in self.engine.vehicles.items() if vs.last}
+            ins = insights(a, self.biz, live, self.events.analysis(self.engine.vehicles, now), now)
+            self.today_cards()
+            self._bcache["biz_key"] = key
+            self._bcache["biz"] = {"window": {"days": days, "since": since, "until": now}, "fleet": a["fleet"], "platforms": a["platforms"],
+                                   "vehicles": a["vehicles"], "hourly": a["hourly"], "zones": a["zones"], "today": self._bcache["today_fleet"],
+                                   "insights": ins, "assumptions": self.biz.assumptions(), "activeTrips": len(self.ledger.active),
+                                   "dataNote": os.getenv("DATA_NOTE", "Trips, fares and ratings are simulated. Fees and costs are assumptions.")}
+        return self._bcache["biz"]
+
     def decorate(self, v: dict) -> dict:
-        """Add live-event context to a vehicle snapshot (cheap: nothing to do when there are no events)."""
+        """Add live-event and today's-earnings context to a vehicle snapshot (cheap when there is nothing to add)."""
+        if self.ledger.trips:
+            c = self.today_cards().get(v.get("deviceId"))
+            v["todayTrips"], v["todayNet"] = (c["trips"], round(c["net"])) if c else (0, 0)
         if self.events.events and v.get("lat") is not None:
             v["eventsNear"] = self.events.near(v["lat"], v["lon"], time.time())
         return v
 
     async def handle(self, raw: dict) -> Optional[dict]:
         kind = raw.get("event_type") if isinstance(raw, dict) else None
+        if kind == "cab_trip":
+            try:
+                t = parse_trip(raw)
+            except ValidationError as exc:
+                self.stats["rejected"] += 1
+                self.last_error = str(exc)
+                return None
+            self.ledger.add(t)
+            if t["status"] != "started":
+                self.store.upsert_trip(t)
+            self.stats["trips"] = self.stats.get("trips", 0) + 1
+            return {"trip": t["id"]}
         if kind == "city_event":
             try:
                 return {"event": self.events.upsert(raw)["id"]}
@@ -418,6 +471,29 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         paired = pair_forecasts(rows, settings.forecast.horizon_s)
         return {"horizon_s": settings.forecast.horizon_s, **accuracy(paired),
                 "overheat": temp_eta_accuracy(rows, settings.risk.temp_critical_c)}
+
+    # -- cab business ---------------------------------------------------------------------------------------
+    @app.get("/api/business/summary")
+    def business_summary(days: int = 7):
+        return core.business(max(1, min(days, 30)))
+
+    @app.get("/api/insights")
+    def business_insights(days: int = 7):
+        b = core.business(max(1, min(days, 30)))
+        return {"insights": b["insights"], "window": b["window"], "dataNote": b["dataNote"]}
+
+    @app.get("/api/trips")
+    def trips_list(limit: int = 60, device: Optional[str] = None, platform: Optional[str] = None):
+        now = time.time()
+        rows = [t for t in core.ledger.between(now - 3 * 86400) if (not device or t["device"] == device) and (not platform or t["platform"] == platform)]
+        fees = fees_for([t for t in rows if t["status"] == "completed"], core.biz)
+        rows.sort(key=lambda t: -t["ts"])
+        out = []
+        for t in rows[:max(1, min(limit, 300))]:
+            fee = fees.get(t["id"], 0.0)
+            out.append({**{k: v for k, v in t.items() if not k.startswith("_")}, "fee": round(fee, 1),
+                        "net": round(t["fare"] - fee + t["tip"], 1) if t["status"] == "completed" else 0})
+        return {"trips": out, "active": list(core.ledger.active.values())}
 
     # -- city events, maintenance, trips and report ----------------------------------------------------
     @app.get("/api/events")
