@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
 from .alerts import AlertPublisher
+from .assets import OtherAssets
 from .config import Settings
 from . import report as report_mod
 from .drivers import DriverDirectory, leaderboard, rank_cards, scorecard
@@ -75,6 +76,7 @@ class App:
         self.events = EventManager()
         self.biz = BusinessConfig()
         self.ledger = TripLedger()
+        self.other_assets = OtherAssets()
         for t in self.store.load_trips(time.time() - 30 * 86400):
             self.ledger.add(t)
         self._bcache: dict = {}
@@ -162,6 +164,13 @@ class App:
             self.stats["rejected"] += 1
             self.last_error = "unknown event_type: %r" % (kind,)
             return None
+        if raw.get("fleet_segment") == "other_asset":       # tagged by the enrichment stage: not a cab
+            try:
+                return {"asset": self.other_assets.record(raw)["assetId"]}
+            except ValidationError as exc:
+                self.stats["rejected"] += 1
+                self.last_error = str(exc)
+                return None
         try:
             ev = normalize(raw)
             vehicle, incidents = self.engine.process(ev)
@@ -354,9 +363,15 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.get("/api/health")
     def health():
         extra = {"kafka": core.kafka_status} if settings.source == "kafka" else {}
-        return {"status": "ok", "source": settings.source, "database": core.store.backend, "events": core.events.received,
+        return {"status": "ok", "source": settings.source, "database": core.store.backend, "events": core.events.received, "otherAssets": len(core.other_assets.items),
                 **core.stats, "lastError": core.last_error,
                 "alerts": {"mode": core.alerts.mode, "published": core.alerts.published}, **extra}
+
+    @app.get("/api/assets/other")
+    def other_assets():
+        """Non-cab assets on the feed (kept out of every cab figure)."""
+        items = core.other_assets.list()
+        return {"count": len(items), "items": items}
 
     @app.get("/api/summary")
     def summary():

@@ -60,3 +60,18 @@ def test_works_under_a_url_prefix_and_without_it(tmp_path):
         assert c.post("/condense/abc/api/ingest", json=ev(0, 40)).json()["accepted"] == 1
         with c.websocket_connect("/condense/abc/ws") as ws:
             assert ws.receive_json()["type"] == "snapshot"
+
+
+def test_other_assets_are_kept_out_of_the_cab_fleet(tmp_path):
+    truck = {"event_type": "fleet_telemetry", "asset_id": "TRUCK_001", "asset_type": "heavy_vehicle",
+             "make_model": "Tata Signa", "timestamp": "2026-11-28T10:00:00Z", "speed_kmh": 62, "fleet_segment": "other_asset",
+             "gps": {"latitude": 9.95, "longitude": 76.3}, "geo": {"nearest_city": "Kochi", "state": "Kerala",
+             "in_service_area": False}, "flags": ["low_fuel"], "driver": "Driver 1"}
+    with client(tmp_path) as c:
+        r = c.post("/api/ingest", json=[truck, ev(0, 40), {**truck, "asset_id": ""}])
+        assert r.json() == {"accepted": 2, "rejected": 1}
+        o = c.get("/api/assets/other").json()
+        assert o["count"] == 1 and o["items"][0]["nearestCity"] == "Kochi" and o["items"][0]["flags"] == ["low_fuel"]
+        assert c.get("/api/summary").json()["totalVehicles"] == 1            # the cab only
+        assert c.get("/api/vehicles/TRUCK_001").status_code == 404
+        assert c.get("/api/health").json()["otherAssets"] == 1
