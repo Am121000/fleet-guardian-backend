@@ -75,3 +75,11 @@ def test_other_assets_are_kept_out_of_the_cab_fleet(tmp_path):
         assert c.get("/api/summary").json()["totalVehicles"] == 1            # the cab only
         assert c.get("/api/vehicles/TRUCK_001").status_code == 404
         assert c.get("/api/health").json()["otherAssets"] == 1
+
+
+def test_ingest_rejects_malformed_json_with_400(tmp_path):
+    with client(tmp_path) as c:
+        r = c.post("/api/ingest", content=b"{not json", headers={"Content-Type": "application/json"})
+        assert r.status_code == 400 and "valid JSON" in r.json()["detail"]
+        assert c.post("/api/ingest", json=[1, "x", None]).json() == {"accepted": 0, "rejected": 3}
+        assert c.get("/api/health").json()["status"] == "ok"

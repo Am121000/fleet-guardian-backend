@@ -140,7 +140,11 @@ class App:
         return v
 
     async def handle(self, raw: dict) -> Optional[dict]:
-        kind = raw.get("event_type") if isinstance(raw, dict) else None
+        if not isinstance(raw, dict):
+            self.stats["rejected"] += 1
+            self.last_error = "event must be a JSON object"
+            return None
+        kind = raw.get("event_type")
         if kind == "cab_trip":
             try:
                 t = parse_trip(raw)
@@ -352,7 +356,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.post("/api/ingest", dependencies=[Depends(check_token)])
     async def ingest(request: Request):
         """Target for the Condense HTTP output connector (POST, JSON object or array)."""
-        body = await request.json()
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(400, "body must be valid JSON")
         items = body if isinstance(body, list) else [body]
         ok = 0
         for item in items:
