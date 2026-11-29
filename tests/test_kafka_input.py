@@ -32,3 +32,23 @@ def test_build_kwargs_sasl_and_plaintext():
     assert kw["sasl_mechanism"] == "SCRAM-SHA-512" and kw["security_protocol"] == "SASL_SSL" and "ssl_context" in kw
     kw = build_kwargs({**BASE, "protocol": "PLAINTEXT", "username": "", "password": ""})
     assert "ssl_context" not in kw and "sasl_mechanism" not in kw
+
+
+def test_missing_settings_are_reported_not_swallowed():
+    import asyncio
+    from app.kafka_input import run_consumer
+    status = {}
+    asyncio.run(run_consumer({"bootstrap": "", "topic": "", "protocol": "SASL_PLAINTEXT"}, lambda e: None, status))
+    assert status["connected"] is False and "KAFKA_BOOTSTRAP" in status["error"]
+
+
+def test_default_consumer_group_uses_the_condense_username_prefix(monkeypatch):
+    from app.config import Settings
+    monkeypatch.delenv("KAFKA_GROUP", raising=False)
+    monkeypatch.setenv("KAFKA_USERNAME", "sales-ocean")
+    assert Settings().kafka["group"] == "sales-ocean_fleet-guardian"
+    monkeypatch.setenv("KAFKA_GROUP", "custom_group")
+    assert Settings().kafka["group"] == "custom_group"
+    monkeypatch.delenv("KAFKA_GROUP")
+    monkeypatch.delenv("KAFKA_USERNAME")
+    assert Settings().kafka["group"] == "fleet-guardian"

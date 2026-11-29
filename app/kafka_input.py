@@ -52,7 +52,12 @@ async def run_consumer(cfg: dict, handle: Callable[[dict], Awaitable[object]], s
     from aiokafka import AIOKafkaConsumer  # lazy: sim mode needs no Kafka libs
 
     status = status if status is not None else {}
-    kw = build_kwargs(cfg)
+    try:
+        kw = build_kwargs(cfg)
+    except Exception as exc:                          # missing or invalid settings: say so loudly instead of dying silently
+        status.update(connected=False, error="Kafka not configured: %s" % exc)
+        log.error("Kafka consumer not started: %s", exc)
+        return
     delay = 2
     while True:                      # reconnect forever with backoff
         consumer = AIOKafkaConsumer(cfg["topic"], group_id=cfg["group"], enable_auto_commit=True,

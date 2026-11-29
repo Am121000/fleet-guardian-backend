@@ -79,7 +79,8 @@ class Settings:
     kafka: Dict[str, str] = field(default_factory=lambda: {
         "bootstrap": os.getenv("KAFKA_BOOTSTRAP", ""),
         "topic": os.getenv("KAFKA_TOPIC", ""),
-        "group": os.getenv("KAFKA_GROUP", "fleet-guardian"),
+        # Condense only lets a user read with groups that start with "<username>_", so default to that prefix
+        "group": os.getenv("KAFKA_GROUP") or ((os.getenv("KAFKA_USERNAME", "") + "_") if os.getenv("KAFKA_USERNAME") else "") + "fleet-guardian",
         "protocol": os.getenv("KAFKA_SECURITY_PROTOCOL", "SASL_SSL"),
         "mechanism": os.getenv("KAFKA_SASL_MECHANISM", "SCRAM-SHA-512"),
         "username": os.getenv("KAFKA_USERNAME", ""),
