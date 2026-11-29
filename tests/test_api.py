@@ -49,3 +49,14 @@ def test_ingest_token(tmp_path):
     with TestClient(create_app(s)) as c:
         assert c.post("/api/ingest", json=ev(0, 40)).status_code == 401
         assert c.post("/api/ingest", json=ev(0, 40), headers={"Authorization": "Bearer secret"}).status_code == 200
+
+
+def test_works_under_a_url_prefix_and_without_it(tmp_path):
+    from app.prefix import StripPrefix
+    s = Settings(source="http", db_path=str(tmp_path / "p.db"), roads_file="none", telemetry_store_every_s=0.0)
+    with TestClient(StripPrefix(create_app(s), "/condense/abc/")) as c:
+        assert c.get("/condense/abc/api/health").json()["status"] == "ok"      # ingress did not strip the prefix
+        assert c.get("/api/health").json()["status"] == "ok"                    # ingress did strip it
+        assert c.post("/condense/abc/api/ingest", json=ev(0, 40)).json()["accepted"] == 1
+        with c.websocket_connect("/condense/abc/ws") as ws:
+            assert ws.receive_json()["type"] == "snapshot"
