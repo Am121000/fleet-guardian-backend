@@ -1,15 +1,49 @@
-# Fleet Guardian: backend
+# Fleet Guardian AI: backend
 
-One FastAPI service that ingests vehicle telemetry and city events (from Kafka on Condense, or over HTTP), detects
-incidents, scores risk, forecasts, predicts maintenance, and serves the dashboard over REST and WebSocket.
+## In plain words
+
+**Fleet Guardian AI is a live control room for a cab fleet.** A cab owner with 10 to 200 cars on Uber, Ola, Rapido or Namma Yatri sees
+every cab on a map, gets an early warning before an engine overheats or a tyre fails, sees which drivers need coaching, and learns
+which cars and which platform actually earn money, including which car to buy next.
+
+It is built for the **Configure 2026 Mobility Hackathon** on **Condense** (real-time Kafka platform). Telemetry flows through
+Condense, our own apps process it there, and a web dashboard shows the result.
+
+> **All data is simulated.** Fares, platform fees, car prices, ratings and city events are invented assumptions, not real
+> platform or vehicle data.
+
+![Architecture](docs/architecture.svg)
+
+**Live dashboard:** https://fleet-guardian-frontend.vercel.app/ (sign-in details are in the hackathon submission)
+
+### The three repositories
+
+| Repo | What it does | Runs on |
+|---|---|---|
+| [fleet-guardian-simulator](https://github.com/Am121000/fleet-guardian-simulator) | Generates the data: cab fleet on Bengaluru roads, trips, city events. Also the enrichment stage that reads Condense's Data Simulator | Condense (custom app) |
+| **fleet-guardian-backend** (this repo) | Reads the stream, scores risk, forecasts, tracks trips and profit, serves the API | Condense (custom app) |
+| [fleet-guardian-frontend](https://github.com/Am121000/fleet-guardian-frontend) | The dashboard owners and drivers see | Vercel |
+
+### How the data moves
+1. Condense's native **Data Simulator** publishes fleet telemetry to a Kafka topic.
+2. Our **enricher** (in the simulator repo) reads it, adds fleet and location context, turns the truck packets into cab packets
+   (keeping car-relevant signals, dropping truck-only values) and publishes to a second topic. The same app also publishes our
+   simulated cab trips and city events.
+3. Our **backend** consumes that topic, scores risk, forecasts overheating and fuel, tracks trips and platform fees, and serves a
+   REST and WebSocket API through Condense's HTTPS ingress.
+4. The **dashboard** on Vercel calls that API and updates live.
+
+---
+## This repo: the backend
+
+One FastAPI service that ingests vehicle telemetry, cab trips and city events (from Kafka on Condense, or over HTTP), detects
+incidents, scores risk, forecasts, predicts maintenance, computes business KPIs, and serves everything over REST and WebSocket.
 
 ```
-simulator --Kafka topic or HTTP--> [ this service ] --HTTPS + WebSocket--> dashboard (separate repo)
-                                        |
-                                        +--> SQLite (default) or Postgres / Neon for history
+Kafka topic (or HTTP) --> [ this service ] --HTTPS + WebSocket--> dashboard
+                              |
+                              +--> SQLite (default) or Postgres for history
 ```
-
-Related repos: `fleet-guardian-simulator` (data source) and `fleet-guardian-frontend` (dashboard).
 
 ## What it does
 
@@ -69,19 +103,25 @@ Credentials only ever come from the environment. `.env` is gitignored.
 the WebSocket `/ws`. Interactive docs at `/docs`.
 
 ## Tests
-`./run.sh test`: 68 tests (engine, forecasts, roads, drivers, geofences, adapter, events, maintenance, trips, report,
+`./run.sh test`: 91 tests (2 skipped without Postgres) (engine, forecasts, roads, drivers, geofences, adapter, events, maintenance, trips, report,
 CORS and token). `tests/test_postgres.py` runs only when `TEST_DATABASE_URL` points at a disposable Postgres.
 
 ## Honest status
-* Verified: the whole pipeline simulator to backend to dashboard over HTTP on a laptop; the Postgres code on a local
-  Postgres 16.
-* Not verified: the Kafka consumer and alerts producer against a real Condense cluster (tested with fakes only), and
-  Neon specifically (SSL and idle-pause handling is written but untested).
+* Verified live on Condense (29 Nov 2026): the Kafka consumer is connected and has consumed about 19,000 messages with none
+  rejected; the REST API, CORS to the Vercel dashboard and the trip ledger respond correctly.
+* Not verified: the alerts producer against a real topic, and Neon specifically.
 * Forecast accuracy (road-based simulation, 3 seeds): risk error 4.8 to 5.2 points vs 5.3 to 6.4 for "no change".
 * Maintenance and event analysis run on synthetic data, so their numbers describe the simulator, not real vehicles.
+* Endpoints are open unless `INGEST_TOKEN` / `API_TOKEN` are set (the demo deployment leaves them unset).
 
-## Deploy on Condense (later step)
-Container: `Dockerfile` (python 3.11, `python main.py`). Expose the HTTP port (8080), set `SOURCE=kafka` and the `KAFKA_*`,
-`CORS_ORIGINS` and optionally `DATABASE_URL` variables. Run one replica: vehicle state is held in memory.
+## Deploy on Condense
+1. Create the topic `sales-ocean_fleet_events` (Condense only allows names starting with your account prefix).
+2. Deploy this repo as a custom app. The `Dockerfile` (python 3.11, `python main.py`) installs dependencies **offline from the
+   vendored `wheels/` folder**, because Condense's build machine cannot reach the Python package index.
+3. Set these variables: `SOURCE=kafka`, `PORT=8080`, `KAFKA_BOOTSTRAP`, `KAFKA_TOPIC=sales-ocean_fleet_events`,
+   `KAFKA_SECURITY_PROTOCOL=SASL_PLAINTEXT`, `KAFKA_USERNAME`, `KAFKA_PASSWORD`, `KAFKA_OFFSET_RESET=earliest`,
+   `CORS_ORIGINS=<your dashboard address>`. Optional `BASE_PATH` if the ingress forwards its path prefix.
+4. Expose port 8080 with HTTPS. Run **one replica** (vehicle state is held in memory).
+5. Check `<ingress>/api/health`: `kafka.connected` should be `true` and `received` should grow.
 
 Road data © OpenStreetMap contributors (ODbL).
