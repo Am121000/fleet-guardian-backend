@@ -97,6 +97,8 @@ is busy it picks the next one (then update `API_BASE` in the frontend's `config.
 Credentials only ever come from the environment. `.env` is gitignored.
 
 ## API (all under `/api`)
+`POST /api/contact` takes a question from the dashboard's assistant (`name`, `email`, `message`). It validates and rate-limits (5 per hour per address), stores it, and writes it to the app log. `GET /api/contact` lists them and works only when `API_TOKEN` is set.
+
 `/ingest` (POST), `/health`, `/summary`, `/vehicles`, `/vehicles/{id}`, `/vehicles/{id}/history`, `/incidents`,
 `/zones` (GET, POST), `/zones/{id}` (DELETE), `/stations`, `/drivers`, `/drivers/{id}`, `/drivers/{id}/trip`,
 `/maintenance`, `/events`, `/report`, `/report.html`, `/timeline`, `/replay`, `/accuracy`, `/alerts/*`, `/scale/*`, and

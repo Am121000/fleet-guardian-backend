@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import re
+import uuid
 import json
 import logging
 import os
@@ -366,6 +368,48 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             if await core.handle(item):
                 ok += 1
         return {"accepted": ok, "rejected": len(items) - ok}
+
+    contact_hits: dict = {}
+    EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$")
+
+    @app.post("/api/contact")
+    async def contact(request: Request):
+        """Question from the dashboard's assistant: name, email and the question, for a person to answer."""
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(400, "body must be valid JSON")
+        if not isinstance(body, dict):
+            raise HTTPException(400, "body must be a JSON object")
+        name = str(body.get("name") or "").strip()
+        email = str(body.get("email") or "").strip()
+        message = str(body.get("message") or "").strip()
+        page = str(body.get("page") or "")[:20]
+        if not (2 <= len(name) <= 80):
+            raise HTTPException(422, "name must be 2 to 80 characters")
+        if len(email) > 120 or not EMAIL_RE.match(email):
+            raise HTTPException(422, "a valid email address is required")
+        if not (1 <= len(message) <= 1000):
+            raise HTTPException(422, "message must be 1 to 1000 characters")
+        ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "?")).split(",")[0].strip()
+        now = time.time()
+        hits = [t for t in contact_hits.get(ip, []) if now - t < 3600]
+        if len(hits) >= 5:
+            raise HTTPException(429, "too many requests, try again later")
+        if core.store.count_contacts() >= 2000:
+            raise HTTPException(503, "inbox is full")
+        contact_hits[ip] = hits + [now]
+        rec = {"id": uuid.uuid4().hex[:12], "ts": now, "name": name, "email": email, "message": message, "page": page}
+        core.store.add_contact(rec)
+        logging.getLogger("contact").info("contact request %s from %s <%s> on page %r: %s", rec["id"], name, email, page, message[:200])
+        return {"ok": True, "id": rec["id"]}
+
+    @app.get("/api/contact", dependencies=[Depends(check_write)])
+    def contact_list():
+        """Owner only: needs API_TOKEN to be set (names and emails are never served from an open deployment)."""
+        if not settings.api_token:
+            raise HTTPException(403, "set API_TOKEN to read contact requests")
+        return {"items": core.store.list_contacts()}
 
     @app.get("/api/health")
     def health():

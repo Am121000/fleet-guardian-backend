@@ -83,3 +83,28 @@ def test_ingest_rejects_malformed_json_with_400(tmp_path):
         assert r.status_code == 400 and "valid JSON" in r.json()["detail"]
         assert c.post("/api/ingest", json=[1, "x", None]).json() == {"accepted": 0, "rejected": 3}
         assert c.get("/api/health").json()["status"] == "ok"
+
+
+def test_contact_request_flow(tmp_path):
+    ok = {"name": "Asha Rao", "email": "asha@example.com", "message": "Can you integrate with my own fleet?", "page": "live"}
+    with client(tmp_path) as c:
+        r = c.post("/api/contact", json=ok); assert r.status_code == 200 and r.json()["ok"] is True
+        assert c.post("/api/contact", json={**ok, "name": "A"}).status_code == 422
+        assert c.post("/api/contact", json={**ok, "email": "nope"}).status_code == 422
+        assert c.post("/api/contact", json={**ok, "message": ""}).status_code == 422
+        assert c.post("/api/contact", json={**ok, "message": "x" * 1001}).status_code == 422
+        assert c.post("/api/contact", content=b"{bad", headers={"Content-Type": "application/json"}).status_code == 400
+        assert c.post("/api/contact", json=[1]).status_code == 400
+        assert c.get("/api/contact").status_code == 403                      # no API_TOKEN set: the inbox is never readable
+        for _ in range(4):
+            c.post("/api/contact", json=ok)
+        assert c.post("/api/contact", json=ok).status_code == 429             # 5 per hour per address
+
+
+def test_contact_inbox_readable_only_with_token(tmp_path):
+    s = Settings(source="http", db_path=str(tmp_path / "t.db"), roads_file="none", telemetry_store_every_s=0.0, api_token="owner")
+    with TestClient(create_app(s)) as c:
+        c.post("/api/contact", json={"name": "Asha Rao", "email": "asha@example.com", "message": "hello"})
+        assert c.get("/api/contact").status_code == 401
+        r = c.get("/api/contact", headers={"Authorization": "Bearer owner"})
+        assert r.status_code == 200 and r.json()["items"][0]["email"] == "asha@example.com"

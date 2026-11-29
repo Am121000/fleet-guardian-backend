@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS forecast_log(
 CREATE INDEX IF NOT EXISTS ix_fc_dev_ts ON forecast_log(device, ts);
 CREATE TABLE IF NOT EXISTS custom_zones(id TEXT PRIMARY KEY, name TEXT, kind TEXT, spec TEXT, created REAL);
 CREATE TABLE IF NOT EXISTS trips(trip_id TEXT PRIMARY KEY, device TEXT, platform TEXT, status TEXT, ts REAL, data TEXT);
+CREATE TABLE IF NOT EXISTS contact_requests(id TEXT PRIMARY KEY, ts REAL, name TEXT, email TEXT, message TEXT, page TEXT);
 CREATE INDEX IF NOT EXISTS ix_trips_ts ON trips(ts);
 """
 PG_DDL = """
@@ -46,6 +47,7 @@ CREATE TABLE IF NOT EXISTS forecast_log(
 CREATE INDEX IF NOT EXISTS ix_fc_dev_ts ON forecast_log(device, ts);
 CREATE TABLE IF NOT EXISTS custom_zones(id TEXT PRIMARY KEY, name TEXT, kind TEXT, spec TEXT, created DOUBLE PRECISION);
 CREATE TABLE IF NOT EXISTS trips(trip_id TEXT PRIMARY KEY, device TEXT, platform TEXT, status TEXT, ts DOUBLE PRECISION, data TEXT);
+CREATE TABLE IF NOT EXISTS contact_requests(id TEXT PRIMARY KEY, ts DOUBLE PRECISION, name TEXT, email TEXT, message TEXT, page TEXT);
 CREATE INDEX IF NOT EXISTS ix_trips_ts ON trips(ts);
 """
 
@@ -250,6 +252,19 @@ class Store:
             self.db.x("INSERT INTO trips(trip_id,device,platform,status,ts,data) VALUES(?,?,?,?,?,?) ON CONFLICT(trip_id) DO UPDATE SET "
                       "device=excluded.device, platform=excluded.platform, status=excluded.status, ts=excluded.ts, data=excluded.data",
                       (t["id"], t["device"], t["platform"], t["status"], t["ts"], json.dumps({k: v for k, v in t.items() if not k.startswith("_")})))
+
+    def add_contact(self, c: dict) -> None:
+        with self.lock:
+            self.db.x("INSERT INTO contact_requests(id,ts,name,email,message,page) VALUES(?,?,?,?,?,?)",
+                      (c["id"], c["ts"], c["name"], c["email"], c["message"], c["page"]))
+
+    def count_contacts(self) -> int:
+        with self.lock:
+            return int(self.db.q("SELECT COUNT(*) AS n FROM contact_requests")[0]["n"])
+
+    def list_contacts(self, limit: int = 200) -> List[dict]:
+        with self.lock:
+            return [dict(r) for r in self.db.q("SELECT id,ts,name,email,message,page FROM contact_requests ORDER BY ts DESC LIMIT ?", (limit,))]
 
     def load_trips(self, since: float) -> List[dict]:
         with self.lock:
